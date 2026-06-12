@@ -76,135 +76,141 @@ function formatTimestamp(timestamp: number) {
   });
 }
 
+function getInitialTheme() {
+  if (typeof window === "undefined") {
+    return "dark" as const;
+  }
+
+  const savedTheme = window.localStorage.getItem(APP_THEME_KEY);
+  return savedTheme === "light" || savedTheme === "dark" ? savedTheme : "dark";
+}
+
+function getInitialPersistedState(): PersistedState {
+  const fallbackConversation = createStarterConversation();
+  const fallbackState: PersistedState = {
+    conversations: [fallbackConversation],
+    activeConversationId: fallbackConversation.id,
+  };
+
+  if (typeof window === "undefined") {
+    return fallbackState;
+  }
+
+  try {
+    const rawState = window.localStorage.getItem(APP_STATE_KEY);
+    if (!rawState) {
+      return fallbackState;
+    }
+
+    const parsed = JSON.parse(rawState) as Partial<PersistedState>;
+    const savedConversations = Array.isArray(parsed.conversations)
+      ? parsed.conversations
+      : [];
+
+    const normalizedConversations = savedConversations
+      .filter(
+        (conversation) =>
+          typeof conversation?.id === "string" &&
+          Array.isArray(conversation?.messages),
+      )
+      .map((conversation) => {
+        const messages = conversation.messages
+          .filter(
+            (message) =>
+              typeof message?.id === "string" &&
+              (message.role === "user" || message.role === "assistant") &&
+              typeof message.content === "string",
+          )
+          .map((message) => ({
+            id: message.id,
+            role: message.role,
+            content: message.content,
+            createdAt:
+              typeof message.createdAt === "number"
+                ? message.createdAt
+                : Date.now(),
+          }));
+
+        if (messages.length === 0) {
+          return null;
+        }
+
+        return {
+          id: conversation.id,
+          title:
+            typeof conversation.title === "string" &&
+            conversation.title.trim().length > 0
+              ? conversation.title
+              : buildConversationTitle(messages),
+          updatedAt:
+            typeof conversation.updatedAt === "number"
+              ? conversation.updatedAt
+              : Date.now(),
+          messages,
+        };
+      })
+      .filter((conversation): conversation is Conversation => conversation !== null);
+
+    if (normalizedConversations.length === 0) {
+      return fallbackState;
+    }
+
+    const sortedConversations = sortByLastUpdated(normalizedConversations);
+    const requestedActiveId =
+      typeof parsed.activeConversationId === "string"
+        ? parsed.activeConversationId
+        : null;
+    const hasRequestedConversation = sortedConversations.some(
+      (conversation) => conversation.id === requestedActiveId,
+    );
+
+    return {
+      conversations: sortedConversations,
+      activeConversationId: hasRequestedConversation
+        ? requestedActiveId
+        : sortedConversations[0].id,
+    };
+  } catch {
+    return fallbackState;
+  }
+}
+
 export default function Home() {
-  const [conversations, setConversations] = useState<Conversation[]>([]);
-  const [activeConversationId, setActiveConversationId] = useState<
-    string | null
-  >(null);
+  const [initialState] = useState<PersistedState>(() => getInitialPersistedState());
+  const [conversations, setConversations] = useState<Conversation[]>(
+    () => initialState.conversations,
+  );
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(
+    () => initialState.activeConversationId,
+  );
   const [prompt, setPrompt] = useState("");
   const [isStreaming, setIsStreaming] = useState(false);
-  const [theme, setTheme] = useState<"light" | "dark">("dark");
+  const [theme, setTheme] = useState<"light" | "dark">(getInitialTheme);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const [hasHydrated, setHasHydrated] = useState(false);
   const messageEndRef = useRef<HTMLDivElement | null>(null);
 
   const activeConversation = useMemo(
     () =>
       conversations.find(
         (conversation) => conversation.id === activeConversationId,
-      ) ?? null,
+      ) ??
+      conversations[0] ??
+      null,
     [conversations, activeConversationId],
   );
 
   useEffect(() => {
-    try {
-      const savedTheme = localStorage.getItem(APP_THEME_KEY);
-      if (savedTheme === "light" || savedTheme === "dark") {
-        setTheme(savedTheme);
-      }
-
-      const rawState = localStorage.getItem(APP_STATE_KEY);
-      if (!rawState) {
-        const starterConversation = createStarterConversation();
-        setConversations([starterConversation]);
-        setActiveConversationId(starterConversation.id);
-        setHasHydrated(true);
-        return;
-      }
-
-      const parsed = JSON.parse(rawState) as Partial<PersistedState>;
-      const savedConversations = Array.isArray(parsed.conversations)
-        ? parsed.conversations
-        : [];
-      const normalizedConversations = savedConversations
-        .filter(
-          (conversation) =>
-            typeof conversation?.id === "string" &&
-            Array.isArray(conversation?.messages),
-        )
-        .map((conversation) => {
-          const messages = conversation.messages
-            .filter(
-              (message) =>
-                typeof message?.id === "string" &&
-                (message.role === "user" || message.role === "assistant") &&
-                typeof message.content === "string",
-            )
-            .map((message) => ({
-              id: message.id,
-              role: message.role,
-              content: message.content,
-              createdAt:
-                typeof message.createdAt === "number"
-                  ? message.createdAt
-                  : Date.now(),
-            }));
-
-          const updatedAt =
-            typeof conversation.updatedAt === "number"
-              ? conversation.updatedAt
-              : Date.now();
-
-          return {
-            id: conversation.id,
-            title:
-              typeof conversation.title === "string" &&
-              conversation.title.trim().length > 0
-                ? conversation.title
-                : buildConversationTitle(messages),
-            updatedAt,
-            messages,
-          };
-        })
-        .filter((conversation) => conversation.messages.length > 0);
-
-      if (normalizedConversations.length === 0) {
-        const starterConversation = createStarterConversation();
-        setConversations([starterConversation]);
-        setActiveConversationId(starterConversation.id);
-      } else {
-        setConversations(sortByLastUpdated(normalizedConversations));
-        const requestedActiveId =
-          typeof parsed.activeConversationId === "string"
-            ? parsed.activeConversationId
-            : null;
-        const hasRequestedConversation = normalizedConversations.some(
-          (conversation) => conversation.id === requestedActiveId,
-        );
-        setActiveConversationId(
-          hasRequestedConversation
-            ? requestedActiveId
-            : normalizedConversations[0].id,
-        );
-      }
-    } catch {
-      const starterConversation = createStarterConversation();
-      setConversations([starterConversation]);
-      setActiveConversationId(starterConversation.id);
-    } finally {
-      setHasHydrated(true);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!hasHydrated) {
-      return;
-    }
-    localStorage.setItem(APP_THEME_KEY, theme);
     document.documentElement.dataset.theme = theme;
-  }, [theme, hasHydrated]);
+    localStorage.setItem(APP_THEME_KEY, theme);
+  }, [theme]);
 
   useEffect(() => {
-    if (!hasHydrated) {
-      return;
-    }
-
     const state: PersistedState = {
       conversations,
       activeConversationId,
     };
     localStorage.setItem(APP_STATE_KEY, JSON.stringify(state));
-  }, [conversations, activeConversationId, hasHydrated]);
+  }, [conversations, activeConversationId]);
 
   useEffect(() => {
     if (!activeConversation) {
@@ -385,14 +391,6 @@ export default function Home() {
     } finally {
       setIsStreaming(false);
     }
-  }
-
-  if (!hasHydrated) {
-    return (
-      <main className="flex min-h-screen items-center justify-center">
-        <p className="text-sm text-[var(--app-muted)]">Loading chats...</p>
-      </main>
-    );
   }
 
   return (

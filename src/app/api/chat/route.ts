@@ -8,9 +8,20 @@ type ChatMessage = {
   content: string;
 };
 
-const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
-});
+const validRoles: ChatRole[] = ["system", "user", "assistant"];
+
+function isChatMessage(value: unknown): value is ChatMessage {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+
+  const message = value as { role?: unknown; content?: unknown };
+  return (
+    typeof message.role === "string" &&
+    validRoles.includes(message.role as ChatRole) &&
+    typeof message.content === "string"
+  );
+}
 
 export const runtime = "nodejs";
 
@@ -26,16 +37,17 @@ export async function POST(request: Request) {
   }
 
   try {
-    const body = await request.json();
-    const inputMessages = Array.isArray(body?.messages) ? body.messages : [];
+    const openai = new OpenAI({
+      apiKey: process.env.OPENAI_API_KEY,
+    });
+
+    const body = (await request.json()) as { messages?: unknown };
+    const inputMessages: unknown[] = Array.isArray(body?.messages)
+      ? body.messages
+      : [];
 
     const messages = inputMessages
-      .filter(
-        (message): message is ChatMessage =>
-          typeof message?.role === "string" &&
-          typeof message?.content === "string" &&
-          ["system", "user", "assistant"].includes(message.role),
-      )
+      .filter((message): message is ChatMessage => isChatMessage(message))
       .map((message) => ({
         role: message.role,
         content: message.content.trim(),
